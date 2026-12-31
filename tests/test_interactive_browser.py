@@ -190,6 +190,52 @@ class ServiceInteractionTests(unittest.TestCase):
             service.live_frames(self.task)  # no page yet: the panel falls back to screenshots
 
 
+class WriteConsentTests(unittest.TestCase):
+    def test_public_writes_are_limited_to_an_approved_same_origin_interaction(self):
+        service = BrowserSessions()
+        context, page = Mock(), Mock()
+        page.url = "https://example.com/form"
+        context.new_page.return_value = page
+        service._browser = Mock()
+        service._browser.new_context.return_value = context
+        state = service._new_state({}, "task", {})
+        route = context.route.call_args.args[1]
+        service._proxy = Mock(preview_port=43123)
+        requests = []
+
+        def request(url, method="POST", request_page=page):
+            routed = Mock()
+            routed.request.url = url
+            routed.request.method = method
+            routed.request.frame.page = request_page
+            route(routed)
+            return routed
+
+        target = Mock()
+        target.fill.side_effect = lambda value: requests.append(request("https://example.com/field-event"))
+        target.click.side_effect = lambda **kwargs: requests.extend([
+            request("https://example.com/submit"),
+            request("https://other.example/collect"),
+            request("https://example.com/other-page", request_page=Mock()),
+        ])
+        with (patch.object(service, "_launch"), patch.object(service, "_target", return_value=target),
+              patch.object(service, "_modifiers", return_value=[]),
+              patch.object(service, "_outcome", return_value={"status": "passed"})):
+            service._run({"task": state}, "task", "fill", {"selector": "#field", "value": "value"}, None)
+            service._run({"task": state}, "task", "click", {"selector": "#submit"}, None)
+        requests[0].abort.assert_called_once()
+        requests[1].continue_.assert_called_once()
+        requests[2].abort.assert_called_once()
+        requests[3].abort.assert_called_once()
+        request("https://example.com/later-event").abort.assert_called_once()
+        page.url = "https://other.example/next-page"
+        request("https://other.example/later-origin").abort.assert_called_once()
+        request("https://other.example/read", method="GET").continue_.assert_called_once()
+        request("http://preview.dikdik.example/action").abort.assert_called_once()
+        page.url = "http://preview.dikdik.example/"
+        request("http://preview.dikdik.example/action").continue_.assert_called_once()
+
+
 @unittest.skipUnless(os.environ.get("DIKDIK_RUN_INTERACTIVE") == "1", "Opt-in real Chromium test")
 class LiveInteractionTests(unittest.TestCase):
     def test_real_dom_fill_click_keyboard_navigation_and_screenshot(self):

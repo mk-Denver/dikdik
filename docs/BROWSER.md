@@ -40,10 +40,13 @@ errors, failed requests and sent data. Clicks, typing, filling, selection,
 checking, dragging, key presses and JavaScript are high-risk website actions
 under the approval policy. Snapshots, screenshots, hovering, scrolling,
 waiting, navigation, resizing, inspection and the console/network records are
-read-only. After `preview_app` the project's app keeps running, and
-`http://preview.dikdik.example/<path>` opens it in the agent's browser for
-step-by-step testing. That address works only while the app runs. A passing
-preview of the revision, an action on the running app and a confirmed outcome
+read-only. Public-site writes stay blocked while fields are being filled or
+changed; an approved click or Enter submission can send writes only to the
+current page's origin and only during that interaction. After `preview_app`
+the project's app keeps running, and `http://preview.dikdik.example/<path>`
+opens it in the agent's browser for step-by-step testing. That address works
+only while the app runs. A passing preview of the revision, an action on the
+running app and a confirmed outcome
 (`browser_wait` for text) together satisfy the interaction check, just as
 preview actions with expected text do.
 
