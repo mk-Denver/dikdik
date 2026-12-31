@@ -87,8 +87,6 @@ MODIFIERS = {"Alt", "Control", "ControlOrMeta", "Meta", "Shift"}
 NAMED_KEYS = ("Enter|Tab|Backspace|Delete|Escape|ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Home|End|PageUp|PageDown|"
               "Insert|Space|F[1-9]|F1[0-2]")
 KEY = re.compile(rf"(?:(?:Alt|Control|ControlOrMeta|Meta|Shift)\+){{0,3}}(?:{NAMED_KEYS}|[!-~])")
-# Actions that may change a page or send data. Public pages may send form data only after one.
-WRITE_ACTIONS = {"click", "fill", "type", "press", "select", "check", "uncheck", "drag", "evaluate"}
 # Actions that read what the page recorded instead of looking at it again.
 RECORD_ACTIONS = {"console", "network"}
 LOG_LIMIT = 300
@@ -98,6 +96,19 @@ WAKE = object()
 def _bounded(text, limit):
     text = "" if text is None else str(text)
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _origin(url):
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    port = port if port is not None else (443 if scheme == "https" else 80)
+    return scheme, parts.hostname.lower(), port
 
 
 class BrowserSessions:
@@ -264,7 +275,7 @@ class BrowserSessions:
             old["context"].close()
         context = self._browser.new_context(viewport=self._viewport(args.get("viewport")),
             accept_downloads=False, service_workers="block")
-        state = {"context": context, "page": context.new_page(), "writes": False, "errors": [], "http_errors": [],
+        state = {"context": context, "page": context.new_page(), "write_scope": None, "errors": [], "http_errors": [],
                  "console": [], "requests": [], "seq": 0, "console_mark": 0, "network_mark": 0, "dialog": "dismiss",
                  "pending": {}, "cast": None}
         self._observe(state["page"], state)
@@ -276,10 +287,21 @@ class BrowserSessions:
                 url = request_route.request.url
                 public_url(url)
                 # The project's own app may post anything (forms, server actions); public sites
-                # send data only after an action that is allowed to.
-                if (request_route.request.method not in {"GET", "HEAD", "OPTIONS"} and not state["writes"]
-                        and urlsplit(url).hostname != PREVIEW_HOST):
-                    return request_route.abort()
+                # may write only from the page and origin of the interaction being authorized.
+                scope = state["write_scope"]
+                if request_route.request.method not in {"GET", "HEAD", "OPTIONS"}:
+                    request_frame = request_route.request.frame
+                    request_page = request_frame.page
+                    frame_origin = _origin(request_frame.url)
+                    preview_write = (frame_origin is not None
+                                     and frame_origin[1] == PREVIEW_HOST
+                                     and _origin(url) == frame_origin
+                                     and self._proxy is not None and self._proxy.preview_port is not None)
+                    interaction_write = (scope is not None and request_page is scope[0]
+                                         and frame_origin == scope[1]
+                                         and _origin(url) == scope[1])
+                    if not (preview_write or interaction_write):
+                        return request_route.abort()
                 request_route.continue_()
             except Exception:
                 request_route.abort()
@@ -299,6 +321,15 @@ class BrowserSessions:
         context.on("page", popup)
         pages[task] = state
         return state
+
+    @contextmanager
+    def _write_consent(self, state, page):
+        previous = state["write_scope"]
+        state["write_scope"] = (page, _origin(page.url))
+        try:
+            yield
+        finally:
+            state["write_scope"] = previous
 
     def _observe(self, page, state):
         page.set_default_timeout(10000)
@@ -440,8 +471,6 @@ class BrowserSessions:
             self._new_state(pages, task, args)
         state = pages[task]
         page = state["page"]
-        if action in WRITE_ACTIONS:
-            state["writes"] = True
         if args.get("dialog") in {"accept", "dismiss"}:
             state["dialog"] = args["dialog"]
             state["dialog_text"] = self._text(args, "dialog_text", 2000) if "dialog_text" in args else ""
@@ -466,19 +495,21 @@ class BrowserSessions:
             count = 2 if args.get("double") is True else 1
             modifiers = self._modifiers(args)
             if target is not None:
-                target.click(button=button, click_count=count, modifiers=modifiers or None)
+                with self._write_consent(state, page):
+                    target.click(button=button, click_count=count, modifiers=modifiers or None)
             else:
                 x, y = self._point(page, args)
                 for key in modifiers:
                     page.keyboard.down(key)
                 try:
-                    if "detail" in args:  # one press of a person's multi-click (the panel): detail 2 is a double-click's second
-                        detail = int(self._number(args, "detail", 1, 3))
-                        page.mouse.move(x, y)
-                        page.mouse.down(button=button, click_count=detail)
-                        page.mouse.up(button=button, click_count=detail)
-                    else:
-                        page.mouse.click(x, y, button=button, click_count=count)
+                    with self._write_consent(state, page):
+                        if "detail" in args:  # one press of a person's multi-click (the panel): detail 2 is a double-click's second
+                            detail = int(self._number(args, "detail", 1, 3))
+                            page.mouse.move(x, y)
+                            page.mouse.down(button=button, click_count=detail)
+                            page.mouse.up(button=button, click_count=detail)
+                        else:
+                            page.mouse.click(x, y, button=button, click_count=count)
                 finally:
                     for key in reversed(modifiers):
                         page.keyboard.up(key)
@@ -515,14 +546,20 @@ class BrowserSessions:
             else:
                 page.keyboard.type(text)
             if args.get("submit") is True:
-                page.keyboard.press("Enter")
+                with self._write_consent(state, page):
+                    page.keyboard.press("Enter")
         elif action == "press":
             key = self._text(args, "key", 80)
             if not KEY.fullmatch(key):
                 raise ValueError("Unsupported browser key; use a key name such as Enter, Tab, Escape, ArrowDown, "
                                  "F5 or a character, optionally with Control+, Shift+, Alt+, Meta+ or ControlOrMeta+")
             target = self._target(page, args, required=False)
-            (target.press if target is not None else page.keyboard.press)(key)
+            press = target.press if target is not None else page.keyboard.press
+            if key.rsplit("+", 1)[-1] == "Enter":
+                with self._write_consent(state, page):
+                    press(key)
+            else:
+                press(key)
         elif action == "select":
             values = args.get("values")
             if values is not None:
@@ -568,7 +605,8 @@ class BrowserSessions:
             found = page.evaluate(INSPECT, [[f'[{REF_ATTRIBUTE}="{s}"]' if REF.fullmatch(s) else s for s in selectors], STYLE_PROPERTIES])
             extra["inspection"] = [{**item, "selector": asked} for item, asked in zip(found, selectors)]  # as the agent named them
         elif action == "evaluate":
-            extra["result"] = self._evaluate(page, args)
+            with self._write_consent(state, page):
+                extra["result"] = self._evaluate(page, args)
         elif action not in {"screenshot", "snapshot"}:
             raise ValueError("Unsupported browser action")
         if cancel is not None and cancel.is_set():
