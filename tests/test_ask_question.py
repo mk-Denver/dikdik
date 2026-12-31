@@ -79,6 +79,33 @@ class AskQuestionTests(unittest.TestCase):
         self.assertEqual(asked["choices"], ["APA 7", "Harvard"])
         self.assertIn("APA 7", json.dumps(self.tool_results(model)))
 
+    def test_an_answer_can_arrive_as_soon_as_the_question_is_published(self):
+        answer = "immediate-answer-7f4a"
+        model = Script([ask(1, question="Which option should I use?"), ModelResponse("Understood.", [])])
+        publish_event = self.engine.store.event
+
+        def publish_and_answer(task, kind, data):
+            publish_event(task, kind, data)
+            if kind == "question_requested":
+                self.engine.answer_question(task, {"id": data["id"], "answer": answer})
+
+        with patch("dikdik.engine.CompatibleAgentModel", return_value=model), \
+                patch.object(self.engine.store, "event", side_effect=publish_and_answer):
+            task = self.engine.submit({"approve_external": True, "verification": "syntax",
+                                       "objective": "Choose an option", "mode": "chat"})
+            deadline = time.monotonic() + 30
+            while not (self.engine.store.get(task)["state"] in TERMINAL and not self.engine.busy(task)):
+                self.assertLess(time.monotonic(), deadline, "task did not finish")
+                time.sleep(0.02)
+
+        data = self.engine.store.get(task)
+        self.assertEqual(data["state"], "completed", data.get("result"))
+        tool_messages = [message for request in model.seen for message in request if message.get("role") == "tool"]
+        self.assertEqual(len(tool_messages), 1)
+        self.assertIn(answer, tool_messages[0]["content"])
+        self.assertEqual(sum(message.get("content", "").count(answer)
+                             for request in model.seen for message in request), 1)
+
     def test_an_agent_task_can_ask_without_command_approval(self):
         model = Script([ask(1, question="Should the greeting be formal or casual?"), ModelResponse("Noted: casual.", [])])
         data, _ = self.run_task(model, {"objective": "Explain how the greeting should read", "mode": "agent"}, {"answer": "casual"})

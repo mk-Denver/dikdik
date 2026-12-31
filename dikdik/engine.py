@@ -791,9 +791,14 @@ class Engine:
         if name is not None and (not isinstance(name, str) or not ENV_NAME.fullmatch(name) or name in RESERVED_ENV):
             raise ValueError("name must be an environment variable name such as DB_PASSWORD")
         request_id = uuid.uuid4().hex
-        self.store.event(task, "question_requested", {"id": request_id, "question": question.strip()[:2000],
-                                                        "choices": [] if sensitive else choices or [],
-                                                        **({"sensitive": True, "name": name or ""} if sensitive else {})})
+        self.question_requests.register(task, request_id)
+        try:
+            self.store.event(task, "question_requested", {"id": request_id, "question": question.strip()[:2000],
+                                                            "choices": [] if sensitive else choices or [],
+                                                            **({"sensitive": True, "name": name or ""} if sensitive else {})})
+        except BaseException:
+            self.question_requests.discard(task, request_id)
+            raise
         reply = self.question_requests.wait(task, request_id, stop)
         if reply is None:
             return {"status": "skipped", "question": question.strip()[:200], "note": "The user skipped this question. Proceed with your best judgment."}

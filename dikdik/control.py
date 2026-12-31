@@ -292,11 +292,21 @@ class QuestionRequests:
         self.lock = threading.Lock()
         self.pending: dict[tuple[str, str], dict] = {}
 
-    def wait(self, task: str, request_id: str, cancel, timeout: float = 1800) -> tuple[str, bool] | None:
-        """(answer, marked secret by the user), or None when skipped by cancelling or timing out."""
+    def register(self, task: str, request_id: str) -> None:
         slot = {"event": threading.Event(), "answer": None, "secret": False}
         with self.lock:
             self.pending[(task, request_id)] = slot
+
+    def discard(self, task: str, request_id: str) -> None:
+        with self.lock:
+            self.pending.pop((task, request_id), None)
+
+    def wait(self, task: str, request_id: str, cancel, timeout: float = 1800) -> tuple[str, bool] | None:
+        """(answer, marked secret by the user), or None when skipped by cancelling or timing out."""
+        with self.lock:
+            slot = self.pending.get((task, request_id))
+        if slot is None:
+            raise KeyError(request_id)
         try:
             deadline = time.monotonic() + timeout
             while not slot["event"].wait(0.2):
@@ -305,7 +315,8 @@ class QuestionRequests:
             return slot["answer"], slot["secret"]
         finally:
             with self.lock:
-                self.pending.pop((task, request_id), None)
+                if self.pending.get((task, request_id)) is slot:
+                    self.pending.pop((task, request_id), None)
 
     def answer(self, task: str, request_id: str, value, secret: bool = False) -> None:
         with self.lock:
