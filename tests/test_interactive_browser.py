@@ -203,11 +203,12 @@ class WriteConsentTests(unittest.TestCase):
         service._proxy = Mock(preview_port=43123)
         requests = []
 
-        def request(url, method="POST", request_page=page):
+        def request(url, method="POST", request_page=page, frame_url=None):
             routed = Mock()
             routed.request.url = url
             routed.request.method = method
             routed.request.frame.page = request_page
+            routed.request.frame.url = frame_url or request_page.url
             route(routed)
             return routed
 
@@ -234,6 +235,8 @@ class WriteConsentTests(unittest.TestCase):
         request("http://preview.dikdik.example/action").abort.assert_called_once()
         page.url = "http://preview.dikdik.example/"
         request("http://preview.dikdik.example/action").continue_.assert_called_once()
+        request("http://preview.dikdik.example/action",
+                frame_url="https://attacker.example/embedded").abort.assert_called_once()
 
 
 @unittest.skipUnless(os.environ.get("DIKDIK_RUN_INTERACTIVE") == "1", "Opt-in real Chromium test")

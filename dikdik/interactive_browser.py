@@ -290,11 +290,15 @@ class BrowserSessions:
                 # may write only from the page and origin of the interaction being authorized.
                 scope = state["write_scope"]
                 if request_route.request.method not in {"GET", "HEAD", "OPTIONS"}:
-                    request_page = request_route.request.frame.page
-                    preview_write = (urlsplit(url).hostname == PREVIEW_HOST
-                                     and urlsplit(request_page.url).hostname == PREVIEW_HOST
+                    request_frame = request_route.request.frame
+                    request_page = request_frame.page
+                    frame_origin = _origin(request_frame.url)
+                    preview_write = (frame_origin is not None
+                                     and frame_origin[1] == PREVIEW_HOST
+                                     and _origin(url) == frame_origin
                                      and self._proxy is not None and self._proxy.preview_port is not None)
                     interaction_write = (scope is not None and request_page is scope[0]
+                                         and frame_origin == scope[1]
                                          and _origin(url) == scope[1])
                     if not (preview_write or interaction_write):
                         return request_route.abort()
